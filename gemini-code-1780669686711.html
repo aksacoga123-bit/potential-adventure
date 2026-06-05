@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FTTH Network Mapping Pro</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        body { margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #map { height: 100vh; width: 100%; }
+        .control-panel {
+            position: absolute; top: 10px; right: 10px; z-index: 1000;
+            background: white; padding: 15px; border-radius: 8px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.2); width: 260px;
+        }
+        .control-panel h3 { margin: 0 0 10px 0; font-size: 16px; color: #333; border-bottom: 2px solid #007bff; padding-bottom: 5px; }
+        .section-label { font-size: 12px; font-weight: bold; color: #666; margin: 10px 0 5px 0; text-transform: uppercase; }
+        .btn {
+            display: block; width: 100%; padding: 10px; margin-bottom: 6px;
+            background: #007bff; color: white; border: none; border-radius: 4px;
+            cursor: pointer; font-weight: bold; text-align: left; font-size: 13px;
+        }
+        .btn:hover { background: #0056b3; }
+        .btn-active { background: #28a745 !important; }
+        select { width: 100%; padding: 8px; margin-bottom: 10px; border-radius: 4px; border: 1px solid #ccc; }
+        .btn-danger { background: #dc3545; text-align: center; }
+        .btn-danger:hover { background: #bd2130; }
+    </style>
+</head>
+<body>
+
+    <div class="control-panel">
+        <h3>FTTH Management</h3>
+        
+        <div class="section-label">Pilih Mode Klik:</div>
+        <button id="btn-odp" class="btn btn-active" onclick="setMode('odp')">📍 Mode Tambah ODP</button>
+        <button id="btn-kabel" class="btn" onclick="setMode('kabel')">🧵 Mode Tarik Kabel</button>
+        
+        <div id="kabel-options" style="display: none;">
+            <div class="section-label">Tipe Kabel:</div>
+            <select id="tipe-kabel" onchange="resetKabelJalur()">
+                <option value="feeder">Kabel Feeder (Biru)</option>
+                <option value="distribusi">Kabel Distribusi (Merah)</option>
+                <option value="dropcore">Kabel Dropcore (Hijau)</option>
+            </select>
+            <button class="btn" style="background: #6c757d;" onclick="selesaiKabel()">✅ Selesai Jalur Ini</button>
+        </div>
+
+        <hr style="margin: 15px 0; border: 0; border-top: 1px solid #eee;">
+        <button class="btn btn-danger" onclick="clearData()">🗑️ Hapus Semua Data</button>
+    </div>
+
+    <div id="map"></div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // Inisialisasi Peta
+        const map = L.map('map').setView([-6.200000, 106.816666], 14);
+        
+        // Layer Google Satellite & OpenStreetMap
+        const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(map);
+
+        let currentMode = 'odp'; 
+        let kabelPoints = [];
+        let tempPolyline = null;
+
+        // Data Storage Lokal
+        let savedODPs = JSON.parse(localStorage.getItem('ftth_odps')) || [];
+        let savedKabels = JSON.parse(localStorage.getItem('ftth_kabels')) || [];
+
+        // Konfigurasi Warna Kabel
+        const kabelConfig = {
+            feeder: { color: '#0056b3', weight: 5 },
+            distribusi: { color: '#dc3545', weight: 4 },
+            dropcore: { color: '#28a745', weight: 2.5 }
+        };
+
+        // Render data lama saat aplikasi dibuka
+        loadSavedData();
+
+        function setMode(mode) {
+            currentMode = mode;
+            document.getElementById('btn-odp').classList.toggle('btn-active', mode === 'odp');
+            document.getElementById('btn-kabel').classList.toggle('btn-active', mode === 'kabel');
+            document.getElementById('kabel-options').style.display = mode === 'kabel' ? 'block' : 'none';
+            resetKabelJalur();
+        }
+
+        // Klik pada Peta
+        map.on('click', function(e) {
+            const lat = e.latlng.lat;
+            const lng = e.latlng.lng;
+
+            if (currentMode === 'odp') {
+                const name = prompt("Masukkan Nama / ID ODP:", "ODP-NEW-01");
+                const kapasitas = prompt("Kapasitas ODP (8 / 16 / 32 Core):", "16");
+                if (name) {
+                    const odpData = { lat, lng, name, kapasitas };
+                    savedODPs.push(odpData);
+                    saveToStorage();
+                    createODPMarker(odpData);
+                }
+            } 
+            else if (currentMode === 'kabel') {
+                kabelPoints.push([lat, lng]);
+                
+                if (tempPolyline) map.removeLayer(tempPolyline);
+                
+                const tipe = document.getElementById('tipe-kabel').value;
+                tempPolyline = L.polyline(kabelPoints, {
+                    color: kabelConfig[tipe].color,
+                    weight: kabelConfig[tipe].weight,
+                    dashArray: '5, 5'
+                }).addTo(map);
+            }
+        });
+
+        function selesaiKabel() {
+            if (kabelPoints.length < 2) {
+                alert("Klik minimal 2 titik di peta untuk menarik kabel!");
+                return;
+            }
+
+            const tipe = document.getElementById('tipe-kabel').value;
+            let totalJarak = 0;
+            
+            // Hitung total panjang kabel dalam meter
+            for (let i = 0; i < kabelPoints.length - 1; i++) {
+                totalJarak += map.distance(kabelPoints[i], kabelPoints[i+1]);
+            }
+
+            const kabelData = {
+                path: kabelPoints,
+                tipe: tipe,
+                jarak: totalJarak.toFixed(1)
+            };
+
+            savedKabels.push(kabelData);
+            saveToStorage();
+            createKabelLine(kabelData);
+
+            // Reset jalur sementara
+            if (tempPolyline) map.removeLayer(tempPolyline);
+            kabelPoints = [];
+            alert(`Jalur kabel berhasil disimpan! Panjang: ${kabelData.jarak} Meter.`);
+        }
+
+        function resetKabelJalur() {
+            if (tempPolyline) map.removeLayer(tempPolyline);
+            kabelPoints = [];
+        }
+
+        // Fungsi Render Elemen Ke Peta
+        function createODPMarker(data) {
+            L.marker([data.lat, data.lng])
+                .addTo(map)
+                .bindPopup(`<b>📍 ${data.name}</b><br>Kapasitas: ${data.kapasitas} Core<br>Koordinat: ${data.lat.toFixed(6)}, ${data.lng.toFixed(6)}`);
+        }
+
+        function createKabelLine(data) {
+            L.polyline(data.path, {
+                color: kabelConfig[data.tipe].color,
+                weight: kabelConfig[data.tipe].weight
+            })
+            .addTo(map)
+            .bindPopup(`<b>🧵 Kabel FTTH (${data.tipe.toUpperCase()})</b><br>Panjang: ${data.jarak} Meter`);
+        }
+
+        // Storage Management
+        function saveToStorage() {
+            localStorage.setItem('ftth_odps', JSON.stringify(savedODPs));
+            localStorage.setItem('ftth_kabels', JSON.stringify(savedKabels));
+        }
+
+        function loadSavedData() {
+            savedODPs.forEach(odp => createODPMarker(odp));
+            savedKabels.forEach(kabel => createKabelLine(kabel));
+            
+            // Fokuskan peta ke ODP pertama jika ada data
+            if (savedODPs.length > 0) {
+                map.setView([savedODPs[0].lat, savedODPs[0].lng], 15);
+            }
+        }
+
+        function clearData() {
+            if (confirm("Hapus seluruh data ODP dan rute kabel dari memori browser?")) {
+                localStorage.clear();
+                location.reload();
+            }
+        }
+    </script>
+</body>
+</html>
